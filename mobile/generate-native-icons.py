@@ -7,7 +7,8 @@ import xml.etree.ElementTree as ET
 from PIL import Image, ImageDraw
 
 ROOT = Path(".")
-SOURCE = ROOT / "www/icons/icon-512.png"
+# маленький белый значок уведомлений строится из прежнего значка (белый круг с вырезанной X), а не из новогоднего рисунка
+SOURCE = ROOT / "mobile/notification-source.png"
 if not SOURCE.is_file():
     raise SystemExit(f"Missing canonical icon: {SOURCE}")
 
@@ -15,12 +16,14 @@ icon = Image.open(SOURCE).convert("RGBA")
 if icon.size != (512, 512):
     raise SystemExit(f"Expected 512x512 icon, got {icon.size}")
 
-# Новогодний значок (как у приложения для компьютера): запуск, адаптивный значок и заставка.
-# Маленький белый значок уведомлений по-прежнему строится из обычного значка выше.
-NY_SOURCE = ROOT / "www/icons/icon-ny-512.png"
-ny = Image.open(NY_SOURCE).convert("RGBA") if NY_SOURCE.is_file() else icon
-if ny.size != (512, 512):
-    raise SystemExit(f"Expected 512x512 new year icon, got {ny.size}")
+# Новые значки AXML: квадратный (запуск, адаптивный значок) и круглый (устройства и темы с круглыми значками, заставка).
+SQUARE_SOURCE = ROOT / "www/icons/icon-512.png"
+ROUND_SOURCE = ROOT / "www/icons/icon-round-512.png"
+ny = Image.open(SQUARE_SOURCE).convert("RGBA")
+rnd = Image.open(ROUND_SOURCE).convert("RGBA")
+for name, picture in (("square", ny), ("round", rnd)):
+    if picture.size != (512, 512):
+        raise SystemExit(f"Expected 512x512 {name} icon, got {picture.size}")
 
 BLUE = "#328CE8"
 ANDROID = ROOT / "android/app/src/main"
@@ -42,22 +45,41 @@ if ANDROID.is_dir():
     for density, size in density_sizes.items():
         save_png(ny.resize((size, size), Image.Resampling.LANCZOS),
                  ANDROID / f"res/mipmap-{density}/ic_launcher.png")
+        save_png(rnd.resize((size, size), Image.Resampling.LANCZOS),
+                 ANDROID / f"res/mipmap-{density}/ic_launcher_round.png")
 
-    # Adaptive foreground: весь новогодний значок в безопасной зоне (около 66 %), чтобы шапку не обрезала маска.
+    # Adaptive foreground (квадратный значок): рисунок чуть меньше видимой зоны, углы скруглённого значка заливаем цветом строки,
+    # чтобы на любой маске лаунчера не было видно рамки.
     foreground = Image.new("RGBA", (432, 432), (0, 0, 0, 0))
-    # скруглённые углы и тень значка заполняем цветом соседних пикселей: на адаптивной маске не должно быть видно рамки
     solid = ny.copy()
     spx, npx = solid.load(), ny.load()
     for y in range(512):
+        xs = [x for x in range(512) if npx[x, y][3] >= 250]
+        if not xs:
+            continue
+        left, right = xs[0], xs[-1]
+        lc = npx[min(left + 16, 255), y][:3]
+        rc = npx[max(right - 16, 256), y][:3]
         for x in range(512):
-            if npx[x, y][3] < 255:
-                r, g, b, _ = npx[min(max(x, 44), 467), min(max(y, 44), 467)]
-                spx[x, y] = (r, g, b, 255)
-    inner = solid.resize((346, 346), Image.Resampling.LANCZOS)
-    foreground.paste(inner, (43, 43), inner)
+            if x < left + 16:
+                spx[x, y] = lc + (255,)
+            elif x > right - 16:
+                spx[x, y] = rc + (255,)
+            elif npx[x, y][3] < 255:
+                spx[x, y] = npx[x, y][:3] + (255,)
+    # 264 px из 432: так и круглая, и скруглённая маска лаунчера не режут шапку, буквы и гирлянду
+    inner = solid.resize((264, 264), Image.Resampling.LANCZOS)
+    foreground.paste(inner, (84, 84), inner)
     for density, size in {"mdpi":108,"hdpi":162,"xhdpi":216,"xxhdpi":324,"xxxhdpi":432}.items():
         save_png(foreground.resize((size, size), Image.Resampling.LANCZOS),
                  ANDROID / f"res/mipmap-{density}/ic_launcher_foreground.png")
+    # Adaptive foreground (круглый значок): круг чуть больше видимой окружности маски
+    round_fg = Image.new("RGBA", (432, 432), (0, 0, 0, 0))
+    round_inner = rnd.resize((300, 300), Image.Resampling.LANCZOS)
+    round_fg.paste(round_inner, (66, 66), round_inner)
+    for density, size in {"mdpi":108,"hdpi":162,"xhdpi":216,"xxhdpi":324,"xxxhdpi":432}.items():
+        save_png(round_fg.resize((size, size), Image.Resampling.LANCZOS),
+                 ANDROID / f"res/mipmap-{density}/ic_launcher_round_foreground.png")
     # Фон адаптивного значка: тот же вертикальный градиент, что у значка, чтобы края не были видны.
     gradient = Image.new("RGBA", (432, 432))
     gdraw = ImageDraw.Draw(gradient)
@@ -112,6 +134,14 @@ if ANDROID.is_dir():
         '    <foreground android:drawable="@mipmap/ic_launcher_foreground" />\n'
         '    <monochrome android:drawable="@drawable/ic_stat_axml" />\n'
         '</adaptive-icon>\n', encoding="utf-8")
+    # круглый вариант: система берёт его на устройствах и в темах, где значки приложений круглые
+    (adaptive_dir / "ic_launcher_round.xml").write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n'
+        '    <background android:drawable="@mipmap/ic_launcher_bg_ny" />\n'
+        '    <foreground android:drawable="@mipmap/ic_launcher_round_foreground" />\n'
+        '    <monochrome android:drawable="@drawable/ic_stat_axml" />\n'
+        '</adaptive-icon>\n', encoding="utf-8")
 
     # Android requires a monochrome small notification icon. Reproduce the
     # complete app mark as a white circular badge with the X cut out, rather
@@ -143,6 +173,8 @@ if ANDROID.is_dir():
     application = root.find("application")
     if application is None:
         raise SystemExit("AndroidManifest.xml has no application element")
+    application.set(ns + "icon", "@mipmap/ic_launcher")
+    application.set(ns + "roundIcon", "@mipmap/ic_launcher_round")
     meta = application.find(f"meta-data[@{ns}name='com.google.firebase.messaging.default_notification_icon']")
     if meta is None:
         meta = ET.SubElement(application, "meta-data")
@@ -154,10 +186,7 @@ if ANDROID.is_dir():
 # Заставка при запуске: тёмный фон AXML и круглый логотип (как окно загрузки на компьютере), а не белый экран.
 if ANDROID.is_dir():
     DARK = "#17212b"
-    logo = ny.copy()
-    mask = Image.new("L", (512, 512), 0)
-    ImageDraw.Draw(mask).ellipse((0, 0, 511, 511), fill=255)
-    logo.putalpha(mask)
+    logo = rnd.copy()
     save_png(logo, ANDROID / "res/drawable-nodpi/splash_logo.png")
     (ANDROID / "res/drawable").mkdir(parents=True, exist_ok=True)
     (ANDROID / "res/drawable/axml_splash.xml").write_text(
